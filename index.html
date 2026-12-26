@@ -200,6 +200,14 @@
             margin: 0 auto; /* 居中显示 */
             width: 100%; /* 保持宽度响应式 */
         }
+
+        .image-container.has-results {
+            aspect-ratio: auto;
+            overflow: visible;
+            display: block;
+            max-height: none;
+            padding: 1rem;
+        }
         
         #imageStatus {
             position: absolute;
@@ -292,6 +300,21 @@
     </style>
 </head>
 <body class="min-h-screen py-4">
+    <div id="passwordModal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black bg-opacity-60 px-4" role="dialog" aria-modal="true" aria-labelledby="passwordModalTitle">
+        <div class="card w-full max-w-sm p-6 space-y-4">
+            <div>
+                <h2 id="passwordModalTitle" class="text-xl font-semibold">访问验证</h2>
+                <p class="text-sm text-gray-500 mt-1">请输入访问密码后继续使用。</p>
+            </div>
+            <form id="passwordForm" class="space-y-3">
+                <label for="password" class="block text-sm font-medium">访问密码</label>
+                <input type="password" id="password" autocomplete="current-password" placeholder="请输入访问密码" class="w-full">
+                <p id="passwordError" class="text-sm text-red-600 hidden" role="alert"></p>
+                <button id="passwordLoginButton" type="submit" class="btn btn-primary w-full">登录</button>
+            </form>
+        </div>
+    </div>
+
     <div class="container mx-auto px-4 py-4 max-w-6xl">
         <div class="flex items-center justify-between mb-6">
             <h1 class="text-2xl md:text-3xl font-bold flex items-center">
@@ -321,13 +344,6 @@
                         </button>
                     </div>
                     
-                    <div id="passwordSection">
-                        <label for="password" class="block text-sm font-medium mb-1 flex items-center">
-                            <i class="fa-solid fa-key mr-1 text-xs"></i> 访问密码
-                        </label>
-                        <input type="password" id="password" placeholder="请输入访问密码" class="w-full">
-                    </div>
-                    
                     <div>
                         <label for="prompt" class="block text-sm font-medium mb-1 flex items-center">
                             <i class="fa-solid fa-wand-magic-sparkles mr-1 text-xs"></i> 正向提示词
@@ -348,6 +364,22 @@
                         </label>
                         <select id="model" class="w-full">
                             <option value="loading" disabled selected>加载中...</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label for="num_outputs" class="block text-sm font-medium mb-1 flex items-center">
+                            <i class="fa-solid fa-images mr-1 text-xs"></i> 生成数量
+                        </label>
+                        <select id="num_outputs" class="w-full">
+                            <option value="1" selected>1 张</option>
+                            <option value="2">2 张</option>
+                            <option value="3">3 张</option>
+                            <option value="4">4 张</option>
+                            <option value="5">5 张</option>
+                            <option value="6">6 张</option>
+                            <option value="7">7 张</option>
+                            <option value="8">8 张</option>
                         </select>
                     </div>
                 </div>
@@ -439,9 +471,6 @@
                             <button id="copyParamsButton" class="btn btn-secondary text-sm py-1 px-3 hidden">
                                 <i class="fa-solid fa-copy mr-1"></i> 复制参数
                             </button>
-                            <button id="downloadButton" class="btn btn-secondary text-sm py-1 px-3 hidden">
-                                <i class="fa-solid fa-download mr-1"></i> 下载图像
-                            </button>
                         </div>
                     </div>
                     
@@ -458,7 +487,7 @@
                             <p>点击生成按钮开始创建图像</p>
                         </div>
                         <span id="imageStatus" class="bg-gray-300 text-gray-700 hidden">状态</span>
-                        <img id="aiImage" class="max-h-full max-w-full rounded hidden" alt="生成的图像">
+                        <div id="generatedImages" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-4 w-full"></div>
                     </div>
                     
                     <div id="imageInfo" class="space-y-3 mt-2">
@@ -497,6 +526,8 @@
             let currentImageParams = {};
             let requirePassword = true;
             let isAuthenticated = false;
+            let passwordConfigured = false;
+            let authSchemeSupported = false;
             
             // 加载模型列表
             async function loadModels() {
@@ -545,29 +576,100 @@
                 }
             }
 
+            function showPasswordModal(message) {
+                const modal = document.getElementById('passwordModal');
+                const error = document.getElementById('passwordError');
+                if (message) {
+                    error.textContent = message;
+                    error.classList.remove('hidden');
+                } else {
+                    error.textContent = '';
+                    error.classList.add('hidden');
+                }
+                modal.classList.remove('hidden');
+                document.getElementById('password').focus();
+            }
+
             async function loadAuthState() {
+                let modalMessage = '';
                 try {
                     const response = await fetch('/api/config', { credentials: 'same-origin' });
                     if (!response.ok) throw new Error('加载登录状态失败');
                     const config = await response.json();
                     requirePassword = Boolean(config.require_password);
-                    isAuthenticated = !requirePassword || Boolean(config.authenticated);
+                    passwordConfigured = Boolean(config.password_configured);
+                    authSchemeSupported = config.auth_scheme === 'hmac-sha256-v1';
+                    isAuthenticated = !requirePassword ||
+                        (authSchemeSupported && passwordConfigured && Boolean(config.authenticated));
+                    if (!passwordConfigured) {
+                        modalMessage = '服务器未配置 ACCESS_PASSWORD，请先在 Worker 环境变量中设置。';
+                    } else if (!authSchemeSupported) {
+                        modalMessage = 'Worker 版本较旧，请先部署最新版 worker.js。';
+                    }
                 } catch (error) {
                     console.error('加载登录状态错误:', error);
                     requirePassword = true;
                     isAuthenticated = false;
+                    modalMessage = '无法读取登录状态，请检查 Worker 部署和网络连接。';
                 }
 
-                document.getElementById('passwordSection').classList.toggle(
-                    'hidden',
-                    !requirePassword || isAuthenticated
-                );
+                const modal = document.getElementById('passwordModal');
+                modal.classList.toggle('hidden', !requirePassword || isAuthenticated);
+                if (requirePassword && !isAuthenticated) {
+                    const error = document.getElementById('passwordError');
+                    if (modalMessage) {
+                        error.textContent = modalMessage;
+                        error.classList.remove('hidden');
+                    }
+                    document.getElementById('password').focus();
+                }
             }
             
             // 初始化加载资源
             loadModels();
             loadRandomPrompts();
             const authStateReady = loadAuthState();
+
+            document.getElementById('passwordForm').addEventListener('submit', async function(event) {
+                event.preventDefault();
+                await authStateReady;
+
+                if (!passwordConfigured || !authSchemeSupported) {
+                    showPasswordModal(!passwordConfigured
+                        ? '服务器未配置 ACCESS_PASSWORD，请先在 Worker 环境变量中设置。'
+                        : 'Worker 版本较旧，请先部署最新版 worker.js。');
+                    return;
+                }
+
+                const passwordInput = document.getElementById('password');
+                if (!passwordInput.value) {
+                    showPasswordModal('请输入访问密码。');
+                    return;
+                }
+
+                const loginButton = document.getElementById('passwordLoginButton');
+                loginButton.disabled = true;
+                try {
+                    const response = await fetch('/api/auth', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        credentials: 'same-origin',
+                        body: JSON.stringify({ password: passwordInput.value })
+                    });
+                    const result = await response.json().catch(() => ({}));
+                    if (!response.ok) throw new Error(result.error || '密码验证失败');
+
+                    isAuthenticated = true;
+                    passwordInput.value = '';
+                    document.getElementById('passwordError').classList.add('hidden');
+                    document.getElementById('passwordModal').classList.add('hidden');
+                    document.getElementById('submitButton').focus();
+                } catch (error) {
+                    showPasswordModal(error.message || '密码验证失败');
+                } finally {
+                    loginButton.disabled = false;
+                }
+            });
             
             // 主题切换功能相关代码
             const themeToggle = document.getElementById('themeToggle');
@@ -678,6 +780,7 @@
                     'prompt': '正向提示词',
                     'negative_prompt': '反向提示词',
                     'model': '文生图模型',
+                    'num_outputs': '生成数量',
                     'width': '图像宽度',
                     'height': '图像高度',
                     'num_steps': '迭代步数',
@@ -687,75 +790,39 @@
                 return nameMap[name] || name;
             }
             
-            // 下载图像
-            document.getElementById('downloadButton').addEventListener('click', async function() {
-                const img = document.getElementById('aiImage');
-                if (!img.src) {
-                    showStatus('没有可下载的图像', 'error');
-                    return;
-                }
-                
-                try {
-                    // 从图像数据创建blob
-                    const response = await fetch(img.src);
-                    const blob = await response.blob();
-                    
-                    // 创建下载链接
-                    const url = window.URL.createObjectURL(blob);
-                    const link = document.createElement('a');
-                    link.href = url;
-                    
-                    // 生成文件名
-                    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-                    const model = document.getElementById('usedModel').textContent || 'ai-image';
-                    link.download = `${model}-${timestamp}.png`;
-                    
-                    // 触发下载
-                    document.body.appendChild(link);
-                    link.click();
-                    
-                    // 清理
-                    document.body.removeChild(link);
-                    window.URL.revokeObjectURL(url);
-                    
-                    showStatus('图像下载成功', 'success');
-                } catch (error) {
-                    console.error('下载图像错误:', error);
-                    showStatus('下载图像失败', 'error');
-                }
-            });
-            
             // 提交生成请求
             document.getElementById('submitButton').addEventListener('click', async function() {
                 // 显示加载中状态
                 const loadingOverlay = document.getElementById('loadingOverlay');
                 const initialPrompt = document.getElementById('initialPrompt');
-                const aiImage = document.getElementById('aiImage');
+                const generatedImages = document.getElementById('generatedImages');
+                const imageContainer = generatedImages && generatedImages.closest('.image-container');
                 
-                if (!loadingOverlay || !initialPrompt || !aiImage) {
+                if (!loadingOverlay || !initialPrompt || !generatedImages || !imageContainer) {
                     console.error('必要的DOM元素未找到');
                     return;
                 }
                 
-                // 隐藏初始提示和图像
+                // 隐藏上一次的结果
                 initialPrompt.classList.add('hidden');
-                aiImage.classList.add('hidden');
+                generatedImages.classList.add('hidden');
+                generatedImages.innerHTML = '';
+                imageContainer.classList.remove('has-results');
                 loadingOverlay.classList.remove('hidden');
                 
                 // 隐藏之前的提示和按钮
                 const imageStatus = document.getElementById('imageStatus');
                 const copyParamsButton = document.getElementById('copyParamsButton');
-                const downloadButton = document.getElementById('downloadButton');
                 
                 if (imageStatus) imageStatus.classList.add('hidden');
                 if (copyParamsButton) copyParamsButton.classList.add('hidden');
-                if (downloadButton) downloadButton.classList.add('hidden');
                 
                 // 获取参数
                 const params = {
                     prompt: document.getElementById('prompt')?.value || '',
                     negative_prompt: document.getElementById('negative_prompt')?.value || '',
                     model: document.getElementById('model')?.value,
+                    num_outputs: parseInt(document.getElementById('num_outputs')?.value, 10) || 1,
                     width: parseInt(document.getElementById('width')?.value) || 1024,
                     height: parseInt(document.getElementById('height')?.value) || 1024,
                     num_steps: parseInt(document.getElementById('num_steps')?.value) || 20,
@@ -769,23 +836,8 @@
                 try {
                     await authStateReady;
                     if (requirePassword && !isAuthenticated) {
-                        const passwordInput = document.getElementById('password');
-                        if (!passwordInput.value) throw new Error('请输入访问密码');
-
-                        const authResponse = await fetch('/api/auth', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            credentials: 'same-origin',
-                            body: JSON.stringify({ password: passwordInput.value })
-                        });
-                        const authData = await authResponse.json().catch(() => ({}));
-                        if (!authResponse.ok) {
-                            throw new Error(authData.error || '密码验证失败');
-                        }
-
-                        isAuthenticated = true;
-                        passwordInput.value = '';
-                        document.getElementById('passwordSection').classList.add('hidden');
+                        showPasswordModal('请先输入访问密码。');
+                        throw new Error('请先输入访问密码');
                     }
 
                     // 发送请求
@@ -794,7 +846,7 @@
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
-                            'Accept': 'image/*'
+                            'Accept': 'image/*, application/json'
                         },
                         credentials: 'same-origin',
                         body: JSON.stringify(params)
@@ -806,7 +858,7 @@
                             const errorData = await response.json();
                             if (response.status === 403) {
                                 isAuthenticated = false;
-                                document.getElementById('passwordSection').classList.remove('hidden');
+                                showPasswordModal(errorData.error || '登录状态已过期，请重新输入访问密码。');
                             }
                             throw new Error(errorData.error || errorData.details || errorData.message || '生成失败');
                         } else {
@@ -816,47 +868,65 @@
                         }
                     }
                     
-                    // 获取图像blob数据并转换为base64
-                    const imageBlob = await response.blob();
-                    const base64Image = await blobToBase64(imageBlob);
+                    let imageSources;
+                    if ((response.headers.get('content-type') || '').includes('application/json')) {
+                        const result = await response.json();
+                        if (!Array.isArray(result.images) || result.images.length === 0) {
+                            throw new Error('服务器未返回生成图片');
+                        }
+                        imageSources = result.images;
+                    } else {
+                        imageSources = [await blobToBase64(await response.blob())];
+                    }
+
                     const endTime = performance.now();
                     const generationTime = ((endTime - startTime) / 1000).toFixed(2);
-                    
-                    // 设置图像信息并显示图像
-                    aiImage.src = base64Image;
-                    aiImage.onload = () => {
-                        // 图像加载完成后更新UI
-                        loadingOverlay.classList.add('hidden');
-                        aiImage.classList.remove('hidden');
-                        
-                        // 安全地更新信息显示
-                        const elements = {
-                            generationTime: document.getElementById('generationTime'),
-                            usedModel: document.getElementById('usedModel')
-                        };
-                        
-                        if (elements.generationTime) {
-                            elements.generationTime.textContent = `${generationTime}秒`;
+
+                    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+                    imageSources.forEach((imageSource, index) => {
+                        if (typeof imageSource !== 'string' || !imageSource.startsWith('data:image/')) {
+                            throw new Error(`第 ${index + 1} 张图片格式无效`);
                         }
-                        if (elements.usedModel) {
-                            elements.usedModel.textContent = getModelNameById(params.model);
-                        }
-                        
-                        // 更新所有参数面板
-                        updateParamsDisplay(params);
-                        
-                        // 显示状态和操作按钮
-                        showStatus('生成成功', 'success');
-                        if (copyParamsButton) copyParamsButton.classList.remove('hidden');
-                        if (downloadButton) downloadButton.classList.remove('hidden');
+
+                        const card = document.createElement('div');
+                        card.className = 'card p-3 flex flex-col gap-2';
+
+                        const image = document.createElement('img');
+                        image.src = imageSource;
+                        image.alt = `生成的图像 ${index + 1}`;
+                        image.className = 'w-full max-h-96 object-contain rounded';
+
+                        const downloadLink = document.createElement('a');
+                        downloadLink.href = imageSource;
+                        downloadLink.download = `${params.model}-${timestamp}-${index + 1}.png`;
+                        downloadLink.textContent = `下载第 ${index + 1} 张`;
+                        downloadLink.className = 'btn btn-secondary text-sm py-1 px-3 text-center';
+
+                        card.append(image, downloadLink);
+                        generatedImages.appendChild(card);
+                    });
+
+                    imageContainer.classList.add('has-results');
+                    generatedImages.classList.remove('hidden');
+
+                    const elements = {
+                        generationTime: document.getElementById('generationTime'),
+                        usedModel: document.getElementById('usedModel')
                     };
+                    if (elements.generationTime) elements.generationTime.textContent = `${generationTime}秒`;
+                    if (elements.usedModel) elements.usedModel.textContent = getModelNameById(params.model);
+                    updateParamsDisplay(params);
+
+                    showStatus(`生成成功，共 ${imageSources.length} 张`, 'success');
+                    if (copyParamsButton) copyParamsButton.classList.remove('hidden');
                     
                 } catch (error) {
                     console.error('生成图像错误:', error);
                     showStatus(error.message || '生成失败', 'error');
                     // 显示初始提示
                     initialPrompt.classList.remove('hidden');
-                    aiImage.classList.add('hidden');
+                    generatedImages.classList.add('hidden');
+                    imageContainer.classList.remove('has-results');
                 } finally {
                     loadingOverlay.classList.add('hidden');
                 }

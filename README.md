@@ -2,10 +2,14 @@
 
 基于 Cloudflare Workers AI 的图片生成 Worker，提供图片生成 API，并可通过 Telegram Bot 交互式生成图片。
 
+**制作：** BigJackson  
+**版本：** v1.0
+
 ## 功能
 
 - 调用 Cloudflare Workers AI 支持的文生图模型。
 - 提供模型列表、随机提示词、密码验证和图片生成 API。
+- 网页端可选择一次生成 1–8 张图片，并分别查看、下载结果。
 - Telegram Bot 支持模型选择、生成数量、正向/反向提示词和高级选项。
 - Telegram 生成时逐张显示进度，并将生成的图片发送回用户。
 - 通过 Cloudflare KV 保存 Telegram 账号绑定和短期对话状态。
@@ -46,24 +50,25 @@ Telegram Bot 只显示无需输入图片的文生图模型。
 
 请将 `ACCESS_PASSWORD` 配置为 Cloudflare Secret，不要在源码或仓库中写入实际密码。网页登录和 Telegram 首次绑定共用此密码；未设置时，Worker 会拒绝登录、图片生成和 Telegram Bot webhook 请求。
 
-## 设置 Telegram Webhook
+## 激活 Telegram Bot
 
-部署 Worker 并完成上述绑定后，向以下地址发送 POST 请求：
+完成上述环境变量和 `AI`、`TELEGRAM_KV` 绑定并部署 Worker 后，直接在浏览器打开以下地址即可注册 webhook：
 
 ```text
-https://<你的-worker-域名>/api/telegram/setup
+https://<你的-worker-域名>/telegram
 ```
 
-请求头使用 `TELEGRAM_WEBHOOK_SECRET`：
+页面返回 `success: true` 后，向 Bot 发送 `/start` 开始使用。访问该地址会将 Bot webhook 注册到当前域名的 `/telegram` 路径。
+
+也可以使用受 `TELEGRAM_WEBHOOK_SECRET` 保护的 API 方式注册 webhook：
 
 ```http
+POST /telegram
 Authorization: Bearer <TELEGRAM_WEBHOOK_SECRET>
 ```
 
-例如：
-
 ```bash
-curl -X POST "https://<你的-worker-域名>/api/telegram/setup" \
+curl -X POST "https://<你的-worker-域名>/telegram" \
   -H "Authorization: Bearer <TELEGRAM_WEBHOOK_SECRET>"
 ```
 
@@ -78,7 +83,7 @@ curl -X POST "https://<你的-worker-域名>/api/telegram/setup" \
 5. 选择是否开启高级选项。FLUX 可选择生成步数，其他文生图模型还可选择正方形图片尺寸和步数。
 6. Bot 逐张显示生成进度，并发送生成结果。
 
-发送 `/cancel` 可取消当前交互，重新发送 `/start` 可开始新的生成流程。KV 中的对话进度最多保留 24 小时；账号绑定记录不会设置过期时间。
+发送 `/about` 可查看 Bot 说明（正向和反向提示词都必须使用英文）；发送 `/cancel` 可取消当前交互，重新发送 `/start` 可开始新的生成流程。KV 中的对话进度最多保留 24 小时；账号绑定记录不会设置过期时间。
 
 ## HTTP API
 
@@ -104,7 +109,7 @@ curl -X POST "https://<你的-worker-域名>/api/telegram/setup" \
 
 ### `POST /api/auth`
 
-验证访问密码。网页端首次输入成功后会设置有效期为 7 天的 HttpOnly `auth` Cookie；后续打开网页会沿用登录状态，不会把密码保存在浏览器存储中。Cookie 过期后需要重新输入密码。
+验证访问密码。未登录时打开网页会弹出登录窗口。首次输入成功后会设置有效期为 7 天、与当前 `ACCESS_PASSWORD` 签名绑定的 HttpOnly `auth` Cookie；后续打开网页会沿用登录状态，不会把密码保存在浏览器存储中。Cookie 过期或访问密码变更后需要重新输入密码。
 
 ```json
 {

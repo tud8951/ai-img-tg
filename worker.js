@@ -76,6 +76,69 @@ function getAccessPassword(env) {
     : null;
 }
 
+const AUTH_COOKIE_MAX_AGE = 7 * 24 * 60 * 60;
+
+async function createAuthToken(password, issuedAt = Math.floor(Date.now() / 1000)) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signature = new Uint8Array(await crypto.subtle.sign(
+    'HMAC',
+    key,
+    encoder.encode(String(issuedAt))
+  ));
+  let binary = '';
+  for (const byte of signature) binary += String.fromCharCode(byte);
+  const encodedSignature = btoa(binary)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  return `${issuedAt}.${encodedSignature}`;
+}
+
+async function isAuthCookieValid(request, password) {
+  const cookieHeader = request.headers.get('cookie') || '';
+  const cookieMatch = cookieHeader.match(/(?:^|;\s*)auth=([^;]+)/);
+  if (!cookieMatch) return false;
+
+  const tokenMatch = cookieMatch[1].match(/^(\d+)\.([A-Za-z0-9_-]+)$/);
+  if (!tokenMatch) return false;
+
+  const issuedAt = Number(tokenMatch[1]);
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(issuedAt) || issuedAt > now || now - issuedAt >= AUTH_COOKIE_MAX_AGE) {
+    return false;
+  }
+
+  const encodedSignature = tokenMatch[2];
+  const base64Signature = encodedSignature
+    .replace(/-/g, '+')
+    .replace(/_/g, '/')
+    .padEnd(Math.ceil(encodedSignature.length / 4) * 4, '=');
+  let signature;
+  try {
+    const binary = atob(base64Signature);
+    signature = Uint8Array.from(binary, character => character.charCodeAt(0));
+  } catch {
+    return false;
+  }
+
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['verify']
+  );
+  return crypto.subtle.verify('HMAC', key, signature, encoder.encode(tokenMatch[1]));
+}
+
 const TELEGRAM_MODELS = AVAILABLE_MODELS.filter(model => !model.requiresImage);
 
 async function telegramApi(env, method, payload) {
@@ -118,7 +181,44 @@ function telegramButtons(buttons) {
   };
 }
 
-async function runTelegramGeneration(env, request, chatId, model, options) {
+async function generateTelegramImage(env, modelId, options) {
+  const selectedModel = TELEGRAM_MODELS.find(item => item.id === modelId);
+  if (!selectedModel) throw new Error('选择的图片模型不可用');
+
+  let inputs;
+  if (modelId === 'flux-1-schnell') {
+    let steps = Number(options.num_steps) || 6;
+    if (steps >= 8) steps = 8;
+    else if (steps <= 4) steps = 4;
+    inputs = { prompt: options.prompt, steps };
+  } else {
+    inputs = {
+      prompt: options.prompt,
+      negative_prompt: options.negative_prompt || '',
+      height: options.height || 1024,
+      width: options.width || 1024,
+      num_steps: options.num_steps || 20,
+      strength: 0.1,
+      guidance: 7.5,
+      seed: parseInt((Math.random() * 1024 * 1024).toString(), 10)
+    };
+  }
+
+  const result = await env.AI.run(selectedModel.key, inputs);
+  if (modelId === 'flux-1-schnell') {
+    const json = result && typeof result === 'object' ? result : JSON.parse(result);
+    if (!json.image) throw new Error('FLUX 响应中没有图片数据');
+    const binary = atob(json.image);
+    return Uint8Array.from(binary, character => character.charCodeAt(0));
+  }
+
+  if (result instanceof Uint8Array) return result;
+  if (result instanceof ArrayBuffer) return new Uint8Array(result);
+  if (result && typeof result.byteLength === 'number') return new Uint8Array(result);
+  return new Uint8Array(await new Response(result).arrayBuffer());
+}
+
+async function runTelegramGeneration(env, chatId, model, options) {
   const status = await sendTelegramMessage(env, chatId, '准备生成图片...');
   let succeeded = 0;
   const errors = [];
@@ -132,29 +232,7 @@ async function runTelegramGeneration(env, request, chatId, model, options) {
     );
 
     try {
-      const body = {
-        model,
-        prompt: options.prompt,
-        negative_prompt: options.negative_prompt,
-        num_outputs: 1,
-        password: getAccessPassword(env),
-        ...(options.num_steps ? { num_steps: options.num_steps } : {}),
-        ...(options.width ? { width: options.width, height: options.height } : {})
-      };
-      const apiResponse = await fetch(new URL('/', request.url), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-
-      if (!apiResponse.ok) {
-        const errorBody = await apiResponse.json().catch(() => ({}));
-        throw new Error(errorBody.details || errorBody.error || `HTTP ${apiResponse.status}`);
-      }
-
-      const image = new Blob([await apiResponse.arrayBuffer()], {
-        type: apiResponse.headers.get('content-type') || 'image/png'
-      });
+      const image = new Blob([await generateTelegramImage(env, model, options)], { type: 'image/png' });
       const form = new FormData();
       form.append('chat_id', String(chatId));
       form.append('photo', image, `image-${index + 1}.png`);
@@ -173,7 +251,7 @@ async function runTelegramGeneration(env, request, chatId, model, options) {
   await editTelegramMessage(env, chatId, status.message_id, summary);
 }
 
-async function handleTelegramUpdate(request, env, update) {
+async function handleTelegramUpdate(env, update) {
   const message = update.message;
   const callback = update.callback_query;
   const sender = message ? message.from : callback && callback.from;
@@ -194,6 +272,32 @@ async function handleTelegramUpdate(request, env, update) {
   }
 
   const messageText = message && typeof message.text === 'string' ? message.text.trim() : '';
+  const command = messageText.split(/\s/, 1)[0].split('@')[0];
+  if (command === '/about') {
+    await sendTelegramMessage(
+      env,
+      chat.id,
+      '🤖 AI 图片生成 Bot\n' +
+      '━━━━━━━━━━━━━━\n' +
+      '项目：AI Image Generator\n' +
+      '制作：BigJackson\n' +
+      '版本：v1.0\n' +
+      '项目地址：https://github.com/tud8951/ai-img-tg\n\n' +
+      '本项目基于 Cloudflare Workers AI，为网页端和 Telegram 提供便捷的 AI 图片生成服务。你可以选择不同的文生图模型、设置生成数量，并查看逐张生成进度。\n\n' +
+      '功能介绍：\n' +
+      '• 支持 FLUX.1 [schnell]、SDXL、DreamShaper 等文生图模型\n' +
+      '• 单次可生成 1–8 张图片\n' +
+      '• 支持正向提示词、反向提示词和高级生成选项\n' +
+      '• 生成完成后，图片会直接发送到当前聊天\n\n' +
+      '使用方法：\n' +
+      '/start - 开始生成并按提示完成设置\n' +
+      '/about - 查看项目介绍\n' +
+      '/cancel - 取消当前操作\n\n' +
+      '提示词要求：正向和反向提示词都必须使用英文。'
+    );
+    return;
+  }
+
   if (messageText === '/cancel') {
     await env.TELEGRAM_KV.delete(stateKey);
     await sendTelegramMessage(env, chat.id, '已取消当前操作。发送 /start 重新开始。');
@@ -261,7 +365,7 @@ async function handleTelegramUpdate(request, env, update) {
     if (data === 'advanced:no' && state && state.step === 'advanced') {
       await env.TELEGRAM_KV.delete(stateKey);
       await editTelegramMessage(env, chat.id, callbackMessage.message_id, '未开启高级选项');
-      await runTelegramGeneration(env, request, chat.id, state.model, state);
+      await runTelegramGeneration(env, chat.id, state.model, state);
       return;
     }
 
@@ -303,7 +407,7 @@ async function handleTelegramUpdate(request, env, update) {
       state = { ...state, num_steps: steps };
       await env.TELEGRAM_KV.delete(stateKey);
       await editTelegramMessage(env, chat.id, callbackMessage.message_id, `生成步数：${steps}`);
-      await runTelegramGeneration(env, request, chat.id, state.model, state);
+      await runTelegramGeneration(env, chat.id, state.model, state);
     }
     return;
   }
@@ -354,32 +458,44 @@ export default {
       const url = new URL(request.url);
       const path = url.pathname;
 
-      if (path === '/api/telegram/setup' && request.method === 'POST') {
+      const directTelegramSetup = path === '/telegram' && request.method === 'GET';
+      if ((path === '/api/telegram/setup' && request.method === 'POST') || directTelegramSetup) {
         const secret = env.TELEGRAM_WEBHOOK_SECRET;
-        if (!env.TELEGRAM_BOT_TOKEN || !getAccessPassword(env) || !secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
-          return new Response(JSON.stringify({ error: 'Telegram bot token, ACCESS_PASSWORD, or valid webhook secret is not configured' }), {
+        if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !getAccessPassword(env) ||
+            !env.TELEGRAM_KV || !env.AI || !secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+          return new Response(JSON.stringify({
+            error: 'Telegram bot variables, ACCESS_PASSWORD, TELEGRAM_KV, AI binding, or valid webhook secret are not configured'
+          }), {
             status: 503,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         }
-        if (request.headers.get('Authorization') !== `Bearer ${secret}`) {
+        if (!directTelegramSetup && request.headers.get('Authorization') !== `Bearer ${secret}`) {
           return new Response(JSON.stringify({ error: 'Unauthorized' }), {
             status: 401,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         }
-        const webhookUrl = `${url.origin}/api/telegram/webhook`;
+        const webhookUrl = `${url.origin}${directTelegramSetup ? '/telegram' : '/api/telegram/webhook'}`;
         const result = await telegramApi(env, 'setWebhook', {
           url: webhookUrl,
           secret_token: secret,
           allowed_updates: ['message', 'callback_query']
         });
-        return new Response(JSON.stringify({ success: true, webhook_url: webhookUrl, telegram: result }), {
+        return new Response(JSON.stringify({
+          success: true,
+          message: 'Telegram webhook activated. Send /start to your bot.',
+          webhook_url: webhookUrl,
+          telegram: result
+        }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
-      } else if (path === '/api/telegram/webhook' && request.method === 'POST') {
-        if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !getAccessPassword(env) || !env.TELEGRAM_WEBHOOK_SECRET || !env.TELEGRAM_KV) {
-          return new Response(JSON.stringify({ error: 'Telegram environment variables, ACCESS_PASSWORD, and TELEGRAM_KV binding are required' }), {
+      } else if ((path === '/api/telegram/webhook' || path === '/telegram') && request.method === 'POST') {
+        if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !getAccessPassword(env) ||
+            !env.TELEGRAM_WEBHOOK_SECRET || !env.TELEGRAM_KV || !env.AI) {
+          return new Response(JSON.stringify({
+            error: 'Telegram environment variables, ACCESS_PASSWORD, TELEGRAM_KV, and AI binding are required'
+          }), {
             status: 503,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
@@ -395,7 +511,7 @@ export default {
           await env.TELEGRAM_KV.put(updateKey, '1', { expirationTtl: 86400 });
         }
         try {
-          await handleTelegramUpdate(request, env, update);
+          await handleTelegramUpdate(env, update);
         } catch (error) {
           if (updateKey) await env.TELEGRAM_KV.delete(updateKey);
           throw error;
@@ -421,12 +537,13 @@ export default {
           }
         });
       } else if (path === '/api/config') {
-        const cookieHeader = request.headers.get('cookie') || '';
-        const authenticated = /(?:^|;\s*)auth=1(?:;|$)/.test(cookieHeader);
-        const passwordConfigured = Boolean(getAccessPassword(env));
+        const accessPassword = getAccessPassword(env);
+        const passwordConfigured = Boolean(accessPassword);
+        const authenticated = passwordConfigured && await isAuthCookieValid(request, accessPassword);
         return new Response(JSON.stringify({
           require_password: true,
           password_configured: passwordConfigured,
+          auth_scheme: 'hmac-sha256-v1',
           authenticated: passwordConfigured && authenticated
         }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -447,7 +564,8 @@ export default {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         }
-        const cookie = `auth=1; Path=/; Max-Age=${7 * 24 * 3600}; HttpOnly; SameSite=Lax; Secure`;
+        const authToken = await createAuthToken(accessPassword);
+        const cookie = `auth=${authToken}; Path=/; Max-Age=${AUTH_COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax; Secure`;
         return new Response(JSON.stringify({ success: true }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Set-Cookie': cookie }
         });
@@ -463,8 +581,7 @@ export default {
         }
         
         // Check if password is required and valid (Cookie or request body)
-        const cookieHeader = request.headers.get('cookie') || '';
-        const authedByCookie = /(?:^|;\s*)auth=1(?:;|$)/.test(cookieHeader);
+        const authedByCookie = await isAuthCookieValid(request, accessPassword);
         const authedByBody = data && typeof data.password === 'string' && data.password === accessPassword;
         if (!(authedByCookie || authedByBody)) {
           return new Response(JSON.stringify({ error: '需要正确的访问密码' }), {
