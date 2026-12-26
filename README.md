@@ -35,6 +35,7 @@ Telegram Bot 只显示无需输入图片的文生图模型。
 | --- | --- | --- |
 | `AI` | Workers AI binding | 调用 Cloudflare AI 模型 |
 | `TELEGRAM_KV` | KV namespace binding | 保存绑定账号及 Bot 对话状态 |
+| `ACCESS_PASSWORD` | Secret | 网页登录和 Telegram 首次绑定使用的访问密码 |
 | `TELEGRAM_BOT_TOKEN` | Secret | Telegram Bot Token |
 | `TELEGRAM_USER_ID` | Variable | 允许使用 Bot 的 Telegram 用户 ID |
 | `TELEGRAM_WEBHOOK_SECRET` | Secret | 校验 webhook 请求并保护 webhook 初始化接口 |
@@ -43,7 +44,7 @@ Telegram Bot 只显示无需输入图片的文生图模型。
 
 当前仓库尚未包含 Wrangler 配置或依赖清单；部署前需要自行配置 Worker 入口、HTML 文本模块规则、Workers AI binding 和 KV namespace。
 
-> **公开仓库前请先处理访问密码。** 当前 `worker.js` 中的 `PASSWORDS` 是硬编码值；如果直接公开源码，该值也会公开。请在发布前移除硬编码密码并改用安全的运行时配置。不要把 Bot Token、Webhook Secret 或其他实际凭据提交到仓库。
+请将 `ACCESS_PASSWORD` 配置为 Cloudflare Secret，不要在源码或仓库中写入实际密码。网页登录和 Telegram 首次绑定共用此密码；未设置时，Worker 会拒绝登录、图片生成和 Telegram Bot webhook 请求。
 
 ## 设置 Telegram Webhook
 

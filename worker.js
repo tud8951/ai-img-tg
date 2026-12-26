@@ -70,9 +70,11 @@ const RANDOM_PROMPTS = [
   'beautiful girl, breasts, curvy, looking down scope, looking away from viewer, laying on the ground, laying ontop of jacket, aiming a sniper rifle, dark braided hair, backwards hat, armor, sleeveless, arm sleeve tattoos, muscle tone, dogtags, sweaty, foreshortening, depth of field, at night, night, alpine, lightly snowing, dusting of snow, Closeup, detailed face, freckles',
 ];
 
-// Passwords for authentication
-// demo: const PASSWORDS = ['P@ssw0rd']
-const PASSWORDS = ['090828']
+function getAccessPassword(env) {
+  return typeof env.ACCESS_PASSWORD === 'string' && env.ACCESS_PASSWORD.trim()
+    ? env.ACCESS_PASSWORD
+    : null;
+}
 
 const TELEGRAM_MODELS = AVAILABLE_MODELS.filter(model => !model.requiresImage);
 
@@ -135,7 +137,7 @@ async function runTelegramGeneration(env, request, chatId, model, options) {
         prompt: options.prompt,
         negative_prompt: options.negative_prompt,
         num_outputs: 1,
-        ...(PASSWORDS.length ? { password: PASSWORDS[0] } : {}),
+        password: getAccessPassword(env),
         ...(options.num_steps ? { num_steps: options.num_steps } : {}),
         ...(options.width ? { width: options.width, height: options.height } : {})
       };
@@ -204,7 +206,7 @@ async function handleTelegramUpdate(request, env, update) {
       await sendTelegramMessage(env, chat.id, '首次使用请输入访问密码以绑定此 Telegram 账号：');
       return;
     }
-    if (messageText && PASSWORDS.includes(messageText)) {
+    if (messageText && messageText === getAccessPassword(env)) {
       await env.TELEGRAM_KV.put(boundKey, '1');
       await env.TELEGRAM_KV.delete(stateKey);
       await sendTelegramMessage(env, chat.id, '验证成功，账号已绑定。以后无需再次输入密码。');
@@ -354,8 +356,8 @@ export default {
 
       if (path === '/api/telegram/setup' && request.method === 'POST') {
         const secret = env.TELEGRAM_WEBHOOK_SECRET;
-        if (!env.TELEGRAM_BOT_TOKEN || !secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
-          return new Response(JSON.stringify({ error: 'Telegram bot token or valid webhook secret is not configured' }), {
+        if (!env.TELEGRAM_BOT_TOKEN || !getAccessPassword(env) || !secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+          return new Response(JSON.stringify({ error: 'Telegram bot token, ACCESS_PASSWORD, or valid webhook secret is not configured' }), {
             status: 503,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
@@ -376,8 +378,8 @@ export default {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
       } else if (path === '/api/telegram/webhook' && request.method === 'POST') {
-        if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !env.TELEGRAM_WEBHOOK_SECRET || !env.TELEGRAM_KV) {
-          return new Response(JSON.stringify({ error: 'Telegram bot environment variables and TELEGRAM_KV binding are required' }), {
+        if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !getAccessPassword(env) || !env.TELEGRAM_WEBHOOK_SECRET || !env.TELEGRAM_KV) {
+          return new Response(JSON.stringify({ error: 'Telegram environment variables, ACCESS_PASSWORD, and TELEGRAM_KV binding are required' }), {
             status: 503,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
@@ -421,17 +423,25 @@ export default {
       } else if (path === '/api/config') {
         const cookieHeader = request.headers.get('cookie') || '';
         const authenticated = /(?:^|;\s*)auth=1(?:;|$)/.test(cookieHeader);
+        const passwordConfigured = Boolean(getAccessPassword(env));
         return new Response(JSON.stringify({
-          require_password: PASSWORDS.length > 0,
-          authenticated: PASSWORDS.length === 0 || authenticated
+          require_password: true,
+          password_configured: passwordConfigured,
+          authenticated: passwordConfigured && authenticated
         }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
       } else if (path === '/api/auth' && request.method === 'POST') {
         // perform password authentication and set cookie
         const data = await request.json().catch(() => ({}));
-        const ok = PASSWORDS.length === 0 ? true : (data && typeof data.password === 'string' && PASSWORDS.includes(data.password));
-        if (!ok) {
+        const accessPassword = getAccessPassword(env);
+        if (!accessPassword) {
+          return new Response(JSON.stringify({ error: 'ACCESS_PASSWORD is not configured' }), {
+            status: 503,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
+        if (!data || typeof data.password !== 'string' || data.password !== accessPassword) {
           return new Response(JSON.stringify({ error: '密码错误' }), {
             status: 403,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
@@ -444,12 +454,19 @@ export default {
       } else if (request.method === 'POST') {
         // process POST request for image generation
         const data = await request.json();
+        const accessPassword = getAccessPassword(env);
+        if (!accessPassword) {
+          return new Response(JSON.stringify({ error: 'ACCESS_PASSWORD is not configured' }), {
+            status: 503,
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+          });
+        }
         
         // Check if password is required and valid (Cookie or request body)
         const cookieHeader = request.headers.get('cookie') || '';
         const authedByCookie = /(?:^|;\s*)auth=1(?:;|$)/.test(cookieHeader);
-        const authedByBody = data && typeof data.password === 'string' && PASSWORDS.includes(data.password);
-        if (PASSWORDS.length > 0 && !(authedByCookie || authedByBody)) {
+        const authedByBody = data && typeof data.password === 'string' && data.password === accessPassword;
+        if (!(authedByCookie || authedByBody)) {
           return new Response(JSON.stringify({ error: '需要正确的访问密码' }), {
             status: 403,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
