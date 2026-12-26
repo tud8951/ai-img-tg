@@ -458,8 +458,7 @@ export default {
       const url = new URL(request.url);
       const path = url.pathname;
 
-      const directTelegramSetup = path === '/telegram' && request.method === 'GET';
-      if ((path === '/api/telegram/setup' && request.method === 'POST') || directTelegramSetup) {
+      if (path === '/telegram' && request.method === 'GET') {
         const secret = env.TELEGRAM_WEBHOOK_SECRET;
         if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !getAccessPassword(env) ||
             !env.TELEGRAM_KV || !env.AI || !secret || !/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
@@ -470,13 +469,7 @@ export default {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' }
           });
         }
-        if (!directTelegramSetup && request.headers.get('Authorization') !== `Bearer ${secret}`) {
-          return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-            status: 401,
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-          });
-        }
-        const webhookUrl = `${url.origin}${directTelegramSetup ? '/telegram' : '/api/telegram/webhook'}`;
+        const webhookUrl = `${url.origin}/telegram`;
         const result = await telegramApi(env, 'setWebhook', {
           url: webhookUrl,
           secret_token: secret,
@@ -490,7 +483,7 @@ export default {
         }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         });
-      } else if ((path === '/api/telegram/webhook' || path === '/telegram') && request.method === 'POST') {
+      } else if (path === '/telegram' && request.method === 'POST') {
         if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_USER_ID || !getAccessPassword(env) ||
             !env.TELEGRAM_WEBHOOK_SECRET || !env.TELEGRAM_KV || !env.AI) {
           return new Response(JSON.stringify({

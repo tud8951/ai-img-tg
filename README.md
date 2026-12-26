@@ -3,7 +3,8 @@
 基于 Cloudflare Workers AI 的图片生成 Worker，提供图片生成 API，并可通过 Telegram Bot 交互式生成图片。
 
 **制作：** BigJackson  
-**版本：** v1.0
+**版本：** v1.0  
+**项目地址：** <https://github.com/tud8951/ai-img-tg>
 
 ## 功能
 
@@ -42,7 +43,7 @@ Telegram Bot 只显示无需输入图片的文生图模型。
 | `ACCESS_PASSWORD` | Secret | 网页登录和 Telegram 首次绑定使用的访问密码 |
 | `TELEGRAM_BOT_TOKEN` | Secret | Telegram Bot Token |
 | `TELEGRAM_USER_ID` | Variable | 允许使用 Bot 的 Telegram 用户 ID |
-| `TELEGRAM_WEBHOOK_SECRET` | Secret | 校验 webhook 请求并保护 webhook 初始化接口 |
+| `TELEGRAM_WEBHOOK_SECRET` | Secret | 校验 Telegram webhook 请求来源 |
 
 `TELEGRAM_WEBHOOK_SECRET` 只能包含英文字母、数字、下划线或连字符，长度为 1–256 个字符。部署后 Worker 需要通过 HTTPS 对外访问。
 
@@ -58,19 +59,7 @@ Telegram Bot 只显示无需输入图片的文生图模型。
 https://<你的-worker-域名>/telegram
 ```
 
-页面返回 `success: true` 后，向 Bot 发送 `/start` 开始使用。访问该地址会将 Bot webhook 注册到当前域名的 `/telegram` 路径。
-
-也可以使用受 `TELEGRAM_WEBHOOK_SECRET` 保护的 API 方式注册 webhook：
-
-```http
-POST /telegram
-Authorization: Bearer <TELEGRAM_WEBHOOK_SECRET>
-```
-
-```bash
-curl -X POST "https://<你的-worker-域名>/telegram" \
-  -H "Authorization: Bearer <TELEGRAM_WEBHOOK_SECRET>"
-```
+浏览器会显示包含 `"success": true` 的 JSON 响应。激活成功后，向 Bot 发送 `/start` 开始使用。Telegram Bot 只使用这一个路径：`GET /telegram` 注册 webhook，Telegram 随后通过 `POST /telegram` 发送更新。
 
 成功响应会包含注册的 webhook URL。Webhook 只处理 `TELEGRAM_USER_ID` 对应用户的私聊；其他用户不会获得 Bot 服务。
 
@@ -83,7 +72,7 @@ curl -X POST "https://<你的-worker-域名>/telegram" \
 5. 选择是否开启高级选项。FLUX 可选择生成步数，其他文生图模型还可选择正方形图片尺寸和步数。
 6. Bot 逐张显示生成进度，并发送生成结果。
 
-发送 `/about` 可查看 Bot 说明（正向和反向提示词都必须使用英文）；发送 `/cancel` 可取消当前交互，重新发送 `/start` 可开始新的生成流程。KV 中的对话进度最多保留 24 小时；账号绑定记录不会设置过期时间。
+发送 `/about` 可查看项目介绍、制作人、版本、项目地址和英文提示词要求；发送 `/cancel` 可取消当前交互，重新发送 `/start` 可开始新的生成流程。KV 中的对话进度最多保留 24 小时；账号绑定记录不会设置过期时间。
 
 ## HTTP API
 
@@ -103,7 +92,10 @@ curl -X POST "https://<你的-worker-域名>/telegram" \
 
 ```json
 {
-  "require_password": true
+  "require_password": true,
+  "password_configured": true,
+  "auth_scheme": "hmac-sha256-v1",
+  "authenticated": false
 }
 ```
 
@@ -119,12 +111,13 @@ curl -X POST "https://<你的-worker-域名>/telegram" \
 
 ### `POST /`
 
-生成图片。请求头设置 `Content-Type: application/json`。密码验证启用时，可使用已登录的 `auth` Cookie，或在请求 JSON 中传入 `password`。
+生成图片。请求头设置 `Content-Type: application/json`。每次请求都必须通过认证：使用已登录的 `auth` Cookie，或在请求 JSON 中传入 `password`。
 
 文生图请求示例：
 
 ```json
 {
+  "password": "<ACCESS_PASSWORD>",
   "model": "flux-1-schnell",
   "prompt": "A small cabin beside a lake at sunrise",
   "negative_prompt": "blurry, low quality",
@@ -164,6 +157,7 @@ curl -X POST "https://<你的-worker-域名>/telegram" \
 curl -X POST "https://<你的-worker-域名>/" \
   -H "Content-Type: application/json" \
   -d '{
+    "password": "<ACCESS_PASSWORD>",
     "model": "flux-1-schnell",
     "prompt": "A small cabin beside a lake at sunrise",
     "num_steps": 6
@@ -171,7 +165,7 @@ curl -X POST "https://<你的-worker-域名>/" \
   --output image.png
 ```
 
-如果启用了密码验证，请在 JSON 中增加 `"password": "<访问密码>"`，或发送有效的 `auth` Cookie。
+将 `<ACCESS_PASSWORD>` 替换为部署时设置的访问密码；也可以改为发送有效的 `auth` Cookie。
 
 ## 技术说明
 
